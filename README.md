@@ -1,94 +1,98 @@
-# ISE-LB — Кастомный HA-балансировщик нагрузки для кластера Cisco ISE
+# ISE-LB — Custom HA AAA Load Balancer for Cisco ISE
 
-Собственная production-сборка балансировщика нагрузки **Active/Standby HA** специально для 2-нодового кластера **Cisco ISE** (`RADIUS UDP 1812/1813` + `TACACS+ TCP 49` + прозрачный `RADIUS CoA UDP 1700/3799`), разворачиваемая на двух виртуальных машинах **Ubuntu Server 24.04 LTS** в одном выделенном VLAN с серверами Cisco ISE.
+A purpose-built **Active/Standby High-Availability Load Balancer** engineered specifically for **Cisco Identity Services Engine (ISE)** clusters — handling **RADIUS (`UDP 1812/1813`)**, **TACACS+ (`TCP 49`)**, and transparent **RADIUS CoA (`UDP 1700/3799`)** on **Ubuntu Server 24.04 LTS** without commercial ADC appliances.
 
 ---
 
-## Архитектура (выделенный VLAN кластера ISE)
+## Architecture (Dedicated ISE Cluster VLAN)
 
 ```mermaid
 flowchart TB
-    NAD["Свитчи IOS-XE / WLC / VPN<br/>(другие VLAN сети)"]
-    GW["Core Router / L3 SVI<br/>10.20.99.1/24"]
+    NAD["Cisco Switches / WLCs / VPNs<br/>(Management & Access VLANs)"]
+    GW["Core Router / Firewall SVI<br/>10.20.99.1/24"]
 
-    subgraph VLAN["Выделенный VLAN кластера ISE (10.20.99.0/24)"]
-        VIP["Плавающий VRRP VIP<br/>10.20.99.10<br/>(AAA Endpoint + Default GW для ISE)"]
-        LB1["LB-1 (Ubuntu 24.04, MASTER)<br/>10.20.99.2<br/>iselb + Keepalived + nftables"]
-        LB2["LB-2 (Ubuntu 24.04, BACKUP)<br/>10.20.99.3<br/>iselb + Keepalived + nftables"]
-        ISE1["Cisco ISE-1 (Primary PAN/MnT/PSN)<br/>10.20.99.11<br/>GW = 10.20.99.10"]
-        ISE2["Cisco ISE-2 (Secondary PAN/MnT/PSN)<br/>10.20.99.12<br/>GW = 10.20.99.10"]
+    subgraph VLAN["Dedicated ISE Cluster VLAN (10.20.99.0/24)"]
+        VIP["Floating VRRP VIP<br/>10.20.99.20<br/>(AAA Endpoint + ISE Default Gateway)"]
+        LB1["LB-1 (Ubuntu 24.04, MASTER)<br/>10.20.99.21<br/>iselb + Keepalived + nftables"]
+        LB2["LB-2 (Ubuntu 24.04, BACKUP)<br/>10.20.99.22<br/>iselb + Keepalived + nftables"]
+        ISE1["Cisco ISE-1 (Primary PAN/MnT/PSN)<br/>10.20.99.11<br/>GW = 10.20.99.20"]
+        ISE2["Cisco ISE-2 (Secondary PAN/MnT/PSN)<br/>10.20.99.12<br/>GW = 10.20.99.20"]
     end
 
     NAD -->|"RADIUS 1812/1813, TACACS+ 49 -> VIP"| GW
     GW --> VIP
     VIP --- LB1
-    VIP -.->|"Failover ~1 сек (Unicast VRRP)"| LB2
-    LB1 <-->|"Peer Sync (Sticky + Maintenance)"| LB2
-    LB1 -->|"IP_TRANSPARENT (реальный IP свитча)"| ISE1
-    LB1 -->|"IP_TRANSPARENT (реальный IP свитча)"| ISE2
-    ISE1 <-->|"Прямая L2-репликация кластера ISE"| ISE2
+    VIP -.->|"Unicast VRRP Failover (~2-3s)"| LB2
+    LB1 <-->|"Peer Sync (Sessions + Maintenance + Config)"| LB2
+    LB1 -->|"IP_TRANSPARENT (Real NAD Source IP)"| ISE1
+    LB1 -->|"IP_TRANSPARENT (Real NAD Source IP)"| ISE2
+    ISE1 <-->|"Direct L2 ISE Cluster Replication"| ISE2
 ```
 
-### Ключевые особенности билда
+### Key Features
 
-1. **100% сохранение реальных IP-адресов свитчей и WLC (без входящего SNAT)** — на Linux используется `IP_TRANSPARENT` + `nftables` (`socket transparent 1 socket wildcard 0`) + Policy Routing (`fwmark 0x64 -> table 100`). Cisco ISE видит реальный IP каждого внешнего сетевого устройства (NAD). Для запросов, случайно пришедших от «соседа» из той же локальной подсети (`local_subnet`), автоматически срабатывает защита `same_subnet_snat_fallback`: пакет уходит от `local_ip` балансировщика, чтобы ISE не ответил напрямую по L2 в обход шлюза.
-2. **Умная привязка сессий (Persistence)**:
-   - **RADIUS (`1812` + `1813`)**: парсинг RFC 2865, извлечение и нормализация атрибута 31 `Calling-Station-Id` (форматы `00-50-56-AA-BB-CC`, `0050.56aa.bbcc`, `00:50:56:aa:bb:cc` приводятся к единому виду). Многошаговый `802.1X EAP` и `Accounting` всегда попадают на одну и ту же ноду ISE, а клиенты одного Wi-Fi контроллера (WLC) делятся 50/50 между `ISE-1` и `ISE-2`.
-   - **TACACS+ (`TCP 49`)**: привязка по IP сетевого устройства с настраиваемым TTL.
-   - **Синхронизация `LB-1 <-> LB-2`**: таблица привязок и статус `Maintenance` синхронизируются между двумя балансировщиками по защищённому каналу, плюс детерминированный `Rendezvous Hash` страхует от холодного переключения.
-3. **Прозрачный RADIUS CoA (`UDP 1700 / 3799`)**: исходящие команды CoA от `ISE-1` и `ISE-2` через `nftables` подменяют адрес отправителя на `VIP` (отключается в конфиге при желании) — на всех свитчах прописывается ровно один IP-адрес `VIP` и для AAA, и для `dynamic-author`.
-4. **Настоящие AAA Health-Check'и с поддержкой BLAST-RADIUS (`CVE-2024-3596`)**:
-   - Синтетический `RADIUS Access-Request` с обязательным для современных Cisco ISE 3.2/3.3/3.4+ атрибутом `Message-Authenticator` (RFC 3579 HMAC-MD5). Живым считается и `Access-Accept`, и `Access-Reject` (без нагрузки на Active Directory).
-   - Независимая проверка `TACACS+ (TCP 49)` и независимый failover сервисов с защитой от «мигания» (`fail_threshold` / `rise_threshold`) при 15-минутной перезагрузке Cisco ISE.
-5. **Встроенный HTTPS Web-дашборд + CLI + Prometheus `/metrics`** в одном статическом бинарнике без внешних зависимостей: статус `VRRP`, пинги/задержка `ISE-1` и `ISE-2`, живой поиск клиента по MAC-адресу в любом формате Cisco и кнопка `Maintenance` для безопасного обновления ISE.
-
----
-
-## Структура проекта
-
-- `cmd/iselb/` — основной бинарник и CLI (`run`, `validate`, `status`, `sessions`, `maintenance`, `sim`, `selftest`).
-- `cmd/packbundle/` — упаковщик релизного архива `dist/iselb-ubuntu-bundle.tar.gz` (нормализация `LF` и POSIX-прав `0755`).
-- `internal/radius/` — парсер/генератор RFC 2865 + RFC 3579 (`Message-Authenticator`) и нормализация MAC.
-- `internal/netutil/` — платформозависимый слой Linux `IP_TRANSPARENT` / `IP_FREEBIND` и детектор VRRP VIP.
-- `internal/balancer/` — реестр нод ISE, таблица Sticky-сессий, Rendezvous Hashing и активные health-check'и.
-- `internal/proxy/` — UDP-прокси RADIUS (`1812`/`1813`) и TCP-прокси TACACS+ (`49`).
-- `internal/cluster/` — HTTP/JSON репликация `LB-1 <-> LB-2`.
-- `internal/web/` — встроенный HTTPS Web-дашборд (`//go:embed static/*`), REST API и `/metrics`.
-- `internal/sim/` — эмулятор 2-нодового кластера Cisco ISE и сквозной `selftest`.
-- `deploy/` — мастер установки `install.sh` для Ubuntu 24.04 LTS, шаблоны `nftables`/`keepalived`/`sysctl`/`systemd` и Ansible-плейбук.
-- `docs/DEPLOYMENT_GUIDE.md` — подробная пошаговая инструкция развёртывания (Ubuntu + Cisco ISE + свитчи IOS-XE / WLC 9800).
+1. **True NAD Source IP Preservation (`IP_TRANSPARENT`, No Inbound SNAT)** — uses Linux `IP_TRANSPARENT` sockets + `nftables` (`socket transparent 1 socket wildcard 0`) + policy routing (`fwmark 0x64 -> table 100`) so Cisco ISE sees the real IP address of every switch, WLC, and firewall. Includes automatic **`same_subnet_snat_fallback`** so any client located inside the local ISE VLAN is safely proxied from the LB's local IP instead of being bypassed over L2.
+2. **ISE-Aware Sticky Persistence (`Calling-Station-Id` + Rendezvous Hashing)**:
+   - **RADIUS (`UDP 1812` + `1813`)**: parses RFC 2865 packets, extracts and canonicalizes Attribute 31 (`Calling-Station-Id` — normalizing Cisco dash `00-50-56-...`, dot `0050.56...`, and colon `00:50:56:...` MAC formats into one canonical key). Guarantees multi-round `802.1X EAP` handshakes and `Accounting` land on the exact same ISE PSN while evenly splitting wireless/VPN endpoints behind a single WLC across all PSNs.
+   - **TACACS+ (`TCP 49`)**: sticky per NAD Source IP with configurable sliding TTL, and dynamically toggleable ON/OFF if Device Admin licensing is not used.
+   - **HA Peer Sync (`LB-1 <-> LB-2`)**: authenticated HTTP/JSON replication syncing sticky tables, Maintenance flags, and interactive cluster configuration changes across both load balancers, backed by deterministic Rendezvous Hashing (HRW) on cold failover.
+3. **Transparent Outbound RADIUS CoA (`UDP 1700 / 3799`)**: outbound CoA packets initiated by Cisco ISE traverse the active LB gateway and have their source IP rewritten via `nftables` SNAT to the Floating VIP (`coa.snat_to_vip: true`), allowing switches and WLCs to configure a single VIP for both AAA and `dynamic-author`.
+4. **BLAST-RADIUS (`CVE-2024-3596`) Compliant Active Health Probes**:
+   - Sends authentic RFC 2865 `Access-Request` probes signed with mandatory **RFC 3579 `Message-Authenticator` (Attribute 80 HMAC-MD5)** for full compatibility with Cisco ISE 3.2/3.3/3.4+. Accepts both signed `Access-Accept` and `Access-Reject` as healthy (zero Active Directory load).
+   - Independent `RADIUS` and `TACACS+` health state machines with configurable `fail_threshold` / `rise_threshold` anti-flap protection during 10–15 minute ISE reloads, plus one-click **`Maintenance`** drain mode.
+5. **Embedded Multi-Tab NOC Web Console + CLI + Prometheus `/metrics`**:
+   - Single static Go binary (`CGO_ENABLED=0`) with embedded HTTPS Web UI (auto-generated ECDSA P-256 TLS cert with automatic SAN regeneration on VIP changes, zero external CDNs).
+   - Live Cluster Topology map, real-time `pkt/s` SVG sparkline, one-click cluster switches (`RADIUS`, `TACACS+`, `Transparent IP`, `CoA SNAT`), interactive **Configuration** editor (live Floating VIP migration, ISE node CRUD, timers, secrets) synced to both LBs with zero-flap in-process reload, MAC session explorer, filterable Event Log, and a dynamic Cisco IOS-XE switch CLI generator.
 
 ---
 
-## Быстрая проверка прямо на локальном ПК (Windows)
+## Repository Structure
 
-### 1. Автоматический сквозной самотест кластера (2 LB + 2 симулированных ISE)
+- `cmd/iselb/` — main daemon & CLI (`run`, `validate`, `status`, `sessions`, `maintenance`, `sim`, `selftest`).
+- `cmd/packbundle/` — cross-platform `.tar.gz` packager enforcing POSIX `0755` permissions and Unix `LF` line endings.
+- `internal/radius/` — RFC 2865 / RFC 3579 RADIUS packet parser, `Message-Authenticator` signer/verifier, and Cisco MAC normalizer.
+- `internal/netutil/` — Linux `IP_TRANSPARENT` / `IP_FREEBIND` socket layer, VRRP VIP watcher, and same-subnet fallback logic.
+- `internal/balancer/` — ISE backend registry, Rendezvous Hash + sliding-TTL sticky table, and independent active health probes.
+- `internal/proxy/` — pooled UDP RADIUS (`1812`/`1813`) and bidirectional TCP TACACS+ (`49`) proxies.
+- `internal/cluster/` — authenticated `LB-1 <-> LB-2` session, Maintenance, and config replication.
+- `internal/sysapply/` — atomic Linux `/etc/iselb/iselb.nft` and `/etc/keepalived/keepalived.conf` updater.
+- `internal/web/` — embedded HTTPS NOC dashboard (`//go:embed static/*`), REST API, and Prometheus `/metrics`.
+- `internal/sim/` — built-in 2-node Cisco ISE simulator and 7-stage end-to-end cluster self-test.
+- `deploy/` — Ubuntu 24.04 LTS interactive/unattended installer (`install.sh`), `sysctl`/`nftables`/`keepalived`/`systemd` templates, transition utilities (`iselb-transparent`, `iselb-set-vip`), and Ansible playbook.
+- `docs/DEPLOYMENT_GUIDE.md` — full step-by-step production deployment guide for Ubuntu 24.04 LTS, Cisco ISE, and Cisco IOS-XE / Catalyst 9800 WLC.
+
+---
+
+## Quick Local Verification (Windows / Linux Workstation)
+
+### 1. Build Binaries, Run All Tests & Package Ubuntu Bundle
+```powershell
+.\scripts\build-release.ps1
+```
+This runs `go test -v ./...`, cross-compiles the static Linux binary `dist/iselb-linux-amd64`, builds `dist/iselb.exe`, and creates `dist/iselb-ubuntu-bundle.tar.gz`.
+
+### 2. Run the 7-Stage End-to-End Cluster Self-Test
+Spins up 2 mock Cisco ISE PSNs + 2 `iselb` HA nodes on localhost and verifies RFC 3579 health probes, 20-client MAC balancing & Auth+Acct correlation, TACACS+, Peer Sync, independent failover, Maintenance drain, and HTTPS API/metrics:
 ```powershell
 .\dist\iselb.exe selftest
 ```
 
-### 2. Интерактивный запуск Web-дашборда с симулятором Cisco ISE
-В первом окне PowerShell запустите эмулятор двух серверов ISE:
+### 3. Launch Interactive Lab Web Dashboard Locally
+Terminal 1 (2-node Cisco ISE simulator):
 ```powershell
 .\dist\iselb.exe sim --secret TestSecret123
 ```
-Во втором окне PowerShell запустите балансировщик в лабораторном режиме:
+Terminal 2 (ISE-LB in lab mode):
 ```powershell
 .\dist\iselb.exe run --config configs\config.lab.yaml
 ```
-Откройте в браузере **`https://127.0.0.1:8443`** (логин `admin`, пароль `labpassword`) или проверьте из CLI:
+Open **`https://127.0.0.1:8443`** (`admin` / `labpassword`), or query from CLI:
 ```powershell
 .\dist\iselb.exe status --pass labpassword
 ```
 
-### 3. Пересборка релиза и архива для Ubuntu 24.04 LTS
-```powershell
-.\scripts\build-release.ps1
-```
-Скрипт прогонит все автотесты, соберёт статический Linux-бинарник `dist/iselb-linux-amd64`, Windows-бинарник `dist/iselb.exe` и готовый архив для переноса на Ubuntu-серверы: **`dist/iselb-ubuntu-bundle.tar.gz`**.
-
 ---
 
-## Развёртывание в продакшене
+## Production Deployment
 
-Подробный пошаговый план настройки сети, установки на `LB-1` и `LB-2`, сборки кластера **Cisco ISE** и настройки коммутаторов/WLC находится в файле **[docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md)**.
+See **[docs/DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md)** for the complete production runbook covering VLAN IP planning, installing `iselb-ubuntu-bundle.tar.gz` on `LB-1` and `LB-2`, configuring Cisco ISE cluster HA + `ip default-gateway` + health-check Network Devices, and Cisco IOS-XE / C9800 switch templates.

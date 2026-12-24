@@ -3,7 +3,7 @@ set -euo pipefail
 
 CFG="/etc/iselb/config.yaml"
 if [[ "${EUID}" -ne 0 ]]; then
-    echo "ОШИБКА: запустите от root (sudo iselb-transparent <on|off|status>)" >&2
+    echo "ERROR: please run as root (sudo iselb-transparent <on|off|status>)" >&2
     exit 1
 fi
 
@@ -20,7 +20,7 @@ case "${ACTION}" in
         TARGET="false"
         ;;
     *)
-        echo "Использование: sudo iselb-transparent <on|off|status>" >&2
+        echo "Usage: sudo iselb-transparent <on|off|status>" >&2
         exit 1
         ;;
 esac
@@ -30,13 +30,13 @@ sed -i -E "s#^([[:space:]]*transparent_source_ip:[[:space:]]*)(true|false).*#\1$
 
 if ! /usr/local/bin/iselb validate --config "${CFG}"; then
     mv "${CFG}.bak" "${CFG}"
-    echo "ОШИБКА: валидация конфига не прошла, изменения откачены" >&2
+    echo "ERROR: configuration validation failed, rolled back changes" >&2
     exit 1
 fi
 rm -f "${CFG}.bak"
 
 systemctl restart iselb
-echo "OK: transparent_source_ip=${TARGET} применён и служба iselb перезапущена."
+echo "OK: transparent_source_ip=${TARGET} applied and iselb restarted."
 if [[ "${TARGET}" == "true" ]]; then
-    echo "Убедитесь, что на обоих Cisco ISE задан Default Gateway = VIP балансировщика!"
+    echo "Make sure all Cisco ISE nodes have Default Gateway set to the LB Floating VIP!"
 fi

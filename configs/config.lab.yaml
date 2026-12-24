@@ -1,7 +1,7 @@
-# Локальный лабораторный конфиг для проверки на Windows/Linux в паре с `iselb sim`
-# Шаг 1: В первом терминале запустите:  .\dist\iselb.exe sim --secret TestSecret123
-# Шаг 2: Во втором терминале запустите: .\dist\iselb.exe run --config configs\config.lab.yaml
-# Шаг 3: Откройте в браузере:           https://127.0.0.1:8443  (логин: admin / пароль: labpassword)
+# Local lab configuration for testing on Windows/Linux alongside `iselb sim`
+# Step 1 (Terminal 1): .\dist\iselb.exe sim --secret TestSecret123
+# Step 2 (Terminal 2): .\dist\iselb.exe run --config configs\config.lab.yaml
+# Step 3 (Browser):    https://127.0.0.1:8443  (username: admin / password: labpassword)
 
 node:
   id: lb-lab-1
@@ -12,6 +12,8 @@ node:
 
 listeners:
   bind_ip: 127.0.0.1
+  radius_enabled: true
+  tacacs_enabled: true
   radius_auth_port: 18120
   radius_acct_port: 18130
   tacacs_port: 4900

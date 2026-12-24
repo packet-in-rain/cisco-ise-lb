@@ -2,9 +2,9 @@
 set -euo pipefail
 
 # ==============================================================================
-# ISE-LB — Интерактивный мастер установки для Ubuntu Server 24.04 LTS / Debian 12
-# Поддерживает интерактивный режим (`sudo ./install.sh`) и автоустановку
-# (`sudo ./install.sh --env-file /path/to/answers.env --non-interactive`).
+# ISE-LB — Interactive & Unattended Installer for Ubuntu Server 24.04 / Debian 12
+# Interactive mode:  sudo ./install.sh
+# Unattended mode:   sudo ./install.sh --env-file /path/to/answers.env --non-interactive
 # ==============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -15,12 +15,12 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --non-interactive) NON_INTERACTIVE=1; shift ;;
         --env-file) ENV_FILE="$2"; shift 2 ;;
-        *) echo "Неизвестный параметр: $1" >&2; exit 1 ;;
+        *) echo "Unknown argument: $1" >&2; exit 1 ;;
     esac
 done
 
 if [[ "${EUID}" -ne 0 ]]; then
-    echo "ОШИБКА: запустите установщик от root (sudo ./install.sh)" >&2
+    echo "ERROR: please run this installer as root (sudo ./install.sh)" >&2
     exit 1
 fi
 
@@ -29,7 +29,6 @@ if [[ -n "${ENV_FILE}" ]]; then
     source "${ENV_FILE}"
 fi
 
-# Locate binary
 BIN_SRC=""
 for candidate in "${SCRIPT_DIR}/iselb" "${SCRIPT_DIR}/../dist/iselb-linux-amd64"; do
     if [[ -f "${candidate}" ]]; then
@@ -38,13 +37,13 @@ for candidate in "${SCRIPT_DIR}/iselb" "${SCRIPT_DIR}/../dist/iselb-linux-amd64"
     fi
 done
 if [[ -z "${BIN_SRC}" ]]; then
-    echo "ОШИБКА: не найден бинарник iselb рядом с install.sh" >&2
+    echo "ERROR: iselb binary not found alongside install.sh" >&2
     exit 1
 fi
 
 TMPL_DIR="${SCRIPT_DIR}/templates"
 if [[ ! -d "${TMPL_DIR}" ]]; then
-    echo "ОШИБКА: не найдена директория шаблонов ${TMPL_DIR}" >&2
+    echo "ERROR: templates directory not found at ${TMPL_DIR}" >&2
     exit 1
 fi
 
@@ -71,7 +70,7 @@ prompt() {
             printf -v "${var_name}" '%s' "${default_val}"
             return
         fi
-        echo "ОШИБКА: не задана переменная ${var_name} в --non-interactive режиме" >&2
+        echo "ERROR: required variable ${var_name} is unset in --non-interactive mode" >&2
         exit 1
     fi
     local input=""
@@ -104,7 +103,7 @@ prompt_secret() {
 }
 
 echo "================================================================"
-echo "  ISE-LB — Установка HA-балансировщика для кластера Cisco ISE"
+echo "  ISE-LB — Cisco ISE HA AAA Load Balancer Installer"
 echo "================================================================"
 
 DEFAULT_IFACE="$(detect_iface)"
@@ -113,7 +112,7 @@ DEFAULT_IP="${DEFAULT_IP_CIDR%%/*}"
 DEFAULT_PREFIX="${DEFAULT_IP_CIDR##*/}"
 [[ "${DEFAULT_PREFIX}" == "${DEFAULT_IP_CIDR}" || -z "${DEFAULT_PREFIX}" ]] && DEFAULT_PREFIX="24"
 
-prompt ROLE "Роль этой ноды (1 = LB-1 MASTER, 2 = LB-2 BACKUP)" "1"
+prompt ROLE "Node role (1 = LB-1 MASTER, 2 = LB-2 BACKUP)" "1"
 if [[ "${ROLE}" == "1" || "${ROLE^^}" == "MASTER" ]]; then
     NODE_ID="${NODE_ID:-lb-1}"
     VRRP_STATE="MASTER"
@@ -124,25 +123,25 @@ else
     VRRP_PRIORITY="100"
 fi
 
-prompt IFACE "Сетевой интерфейс в выделенном VLAN ISE" "${DEFAULT_IFACE}"
-prompt LOCAL_IP "Локальный IP-адрес ЭТОГО балансировщика (${NODE_ID})" "${DEFAULT_IP:-10.20.99.2}"
-prompt PREFIX "Длина маски подсети VLAN (например 24 для /24)" "${DEFAULT_PREFIX}"
-prompt VLAN_CIDR "Подсеть выделенного VLAN (например 10.20.99.0/24)" "${LOCAL_IP%.*}.0/${PREFIX}"
-prompt PEER_IP "Локальный IP-адрес СОСЕДНЕГО балансировщика" "$( [[ "${NODE_ID}" == "lb-1" ]] && echo "${LOCAL_IP%.*}.3" || echo "${LOCAL_IP%.*}.2" )"
-prompt VIP "Общий плавающий VRRP VIP (он же Default Gateway для обоих ISE)" "${LOCAL_IP%.*}.10"
-prompt VRID "VRRP Virtual Router ID (1..255, одинаковый на LB-1 и LB-2)" "51"
-prompt ISE1_IP "IP-адрес Cisco ISE-1 (Primary)" "${LOCAL_IP%.*}.11"
-prompt ISE2_IP "IP-адрес Cisco ISE-2 (Secondary)" "${LOCAL_IP%.*}.12"
-prompt TRANSPARENT_SOURCE_IP "Включить IP_TRANSPARENT сейчас (yes — если шлюз ISE уже VIP; no — если шлюз ISE ещё роутер)?" "yes"
-prompt COA_SNAT "Подменять отправителя исходящих CoA (1700/3799) на VIP? (yes/no)" "yes"
-prompt RADIUS_SECRET "RADIUS Shared Secret (должен совпадать с Network Device в Cisco ISE)" "ChangeMeRadiusSecret2026"
+prompt IFACE "Network interface in the Cisco ISE VLAN" "${DEFAULT_IFACE}"
+prompt LOCAL_IP "Local IPv4 address of THIS load balancer (${NODE_ID})" "${DEFAULT_IP:-10.20.99.21}"
+prompt PREFIX "Subnet prefix length (e.g. 24 for /24)" "${DEFAULT_PREFIX}"
+prompt VLAN_CIDR "Dedicated ISE VLAN CIDR (e.g. 10.20.99.0/24)" "${LOCAL_IP%.*}.0/${PREFIX}"
+prompt PEER_IP "Local IPv4 address of the PEER load balancer" "$( [[ "${NODE_ID}" == "lb-1" ]] && echo "${LOCAL_IP%.*}.22" || echo "${LOCAL_IP%.*}.21" )"
+prompt VIP "Shared Floating VRRP VIP (AAA endpoint & ISE Default Gateway)" "${LOCAL_IP%.*}.20"
+prompt VRID "VRRP Virtual Router ID (1..255, identical on LB-1 and LB-2)" "51"
+prompt ISE1_IP "Cisco ISE-1 (Primary) IPv4 address" "${LOCAL_IP%.*}.11"
+prompt ISE2_IP "Cisco ISE-2 (Secondary) IPv4 address" "${LOCAL_IP%.*}.12"
+prompt TRANSPARENT_SOURCE_IP "Enable IP_TRANSPARENT now (yes if ISE gateway is already VIP, no otherwise)?" "yes"
+prompt COA_SNAT "SNAT outbound RADIUS CoA (UDP 1700/3799) source IP to VIP? (yes/no)" "yes"
+prompt RADIUS_SECRET "RADIUS Shared Secret (must match LB Network Devices in Cisco ISE)" "ChangeMeRadiusSecret2026"
 
 GEN_VRRP_PASS="$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 8 || echo 'IseLbVrr')"
 GEN_PEER_SECRET="$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24 || echo 'IseLbPeerSyncSecret2026!')"
-prompt_secret VRRP_PASS "Пароль VRRP (до 8 символов, ОДИНАКОВЫЙ на LB-1 и LB-2)" "${GEN_VRRP_PASS}"
+prompt_secret VRRP_PASS "VRRP password (up to 8 chars, IDENTICAL on LB-1 and LB-2)" "${GEN_VRRP_PASS}"
 VRRP_PASS="${VRRP_PASS:0:8}"
-prompt_secret PEER_SECRET "Секретный ключ синхронизации LB-1 <-> LB-2 (ОДИНАКОВЫЙ на обеих нодах)" "${GEN_PEER_SECRET}"
-prompt_secret ADMIN_PASS "Пароль администратора Web-дашборда (логин: admin)" "AdminIseLb2026!"
+prompt_secret PEER_SECRET "Peer Sync token between LB-1 & LB-2 (IDENTICAL on both nodes)" "${GEN_PEER_SECRET}"
+prompt_secret ADMIN_PASS "Web Dashboard admin password (username: admin)" "AdminIseLb2026!"
 
 TRANSPARENT_YAML="true"
 if [[ "${TRANSPARENT_SOURCE_IP,,}" == "no" || "${TRANSPARENT_SOURCE_IP,,}" == "n" || "${TRANSPARENT_SOURCE_IP,,}" == "false" ]]; then
@@ -157,12 +156,12 @@ if [[ "${COA_SNAT,,}" != "yes" && "${COA_SNAT,,}" != "y" && "${COA_SNAT,,}" != "
 fi
 
 echo ""
-echo "[1/6] Установка системных пакетов (keepalived, nftables, iproute2, curl)..."
+echo "[1/6] Installing system packages (keepalived, nftables, iproute2, curl)..."
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq keepalived nftables iproute2 curl ca-certificates
 
-echo "[2/6] Установка бинарника iselb и вспомогательных скриптов..."
+echo "[2/6] Installing iselb binary and helper utilities..."
 install -d -m 0755 /etc/iselb /etc/iselb/tls /usr/local/lib/iselb
 install -m 0755 "${BIN_SRC}" /usr/local/bin/iselb
 install -m 0755 "${TMPL_DIR}/setup-routing.sh" /usr/local/lib/iselb/setup-routing.sh
@@ -178,7 +177,7 @@ ISELB_IFACE=${IFACE}
 EOF
 chmod 0644 /etc/iselb/env
 
-echo "[3/6] Применение сетевых параметров ядра (/etc/sysctl.d/99-iselb.conf)..."
+echo "[3/6] Applying Linux kernel networking parameters (/etc/sysctl.d/99-iselb.conf)..."
 install -m 0644 "${TMPL_DIR}/99-iselb-sysctl.conf" /etc/sysctl.d/99-iselb.conf
 cat >> /etc/sysctl.d/99-iselb.conf <<EOF
 
@@ -188,7 +187,7 @@ net.ipv4.conf.${IFACE}.rp_filter = 0
 EOF
 sysctl --system >/dev/null
 
-echo "[4/6] Генерация /etc/iselb/config.yaml и правил /etc/iselb/iselb.nft..."
+echo "[4/6] Generating /etc/iselb/config.yaml and /etc/iselb/iselb.nft..."
 cat > /etc/iselb/config.yaml <<EOF
 node:
   id: ${NODE_ID}
@@ -201,6 +200,8 @@ node:
 
 listeners:
   bind_ip: ${VIP}
+  radius_enabled: true
+  tacacs_enabled: true
   radius_auth_port: 1812
   radius_acct_port: 1813
   tacacs_port: 49
@@ -271,7 +272,7 @@ sed \
     "${TMPL_DIR}/iselb.nft.tmpl" > /etc/iselb/iselb.nft
 chmod 0644 /etc/iselb/iselb.nft
 
-echo "[5/6] Настройка Keepalived (Unicast VRRP) и systemd..."
+echo "[5/6] Configuring Keepalived (Unicast VRRP) and systemd unit..."
 sed \
     -e "s|__NODE_ID__|${NODE_ID}|g" \
     -e "s|__VRRP_STATE__|${VRRP_STATE}|g" \
@@ -289,7 +290,7 @@ chmod 0600 /etc/keepalived/keepalived.conf
 install -m 0644 "${TMPL_DIR}/iselb.service" /etc/systemd/system/iselb.service
 systemctl daemon-reload
 
-echo "[6/6] Запуск служб nftables, iselb и keepalived..."
+echo "[6/6] Starting nftables, iselb, and keepalived..."
 systemctl enable --now nftables
 systemctl enable --now iselb
 systemctl restart iselb
@@ -299,14 +300,14 @@ systemctl restart keepalived
 sleep 2
 echo ""
 echo "================================================================"
-echo "  УСТАНОВКА ЗАВЕРШЕНА УСПЕШНО (${NODE_ID} / ${VRRP_STATE})"
+echo "  INSTALLATION COMPLETE (${NODE_ID} / ${VRRP_STATE})"
 echo "================================================================"
-echo "  Web-дашборд (локально): https://${LOCAL_IP}:8443"
-echo "  Web-дашборд (по VIP):   https://${VIP}:8443"
-echo "  Логин / Пароль:         admin / ${ADMIN_PASS}"
-echo "  Prometheus метрики:     https://${LOCAL_IP}:8443/metrics"
+echo "  Web Dashboard (Local):  https://${LOCAL_IP}:8443"
+echo "  Web Dashboard (VIP):    https://${VIP}:8443"
+echo "  Admin Credentials:      admin / ${ADMIN_PASS}"
+echo "  Prometheus Metrics:     https://${LOCAL_IP}:8443/metrics"
 echo ""
-echo "  ВАЖНО: при установке второй ноды укажите те же самые секреты:"
+echo "  IMPORTANT: use the exact same secrets on the peer LB node:"
 echo "    VRRP Password:        ${VRRP_PASS}"
 echo "    Peer Sync Secret:     ${PEER_SECRET}"
 echo "    RADIUS Probe Secret:  ${RADIUS_SECRET}"

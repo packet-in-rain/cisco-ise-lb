@@ -1,211 +1,204 @@
-# Пошаговое руководство по развёртыванию ISE-LB и кластера Cisco ISE
+# ISE-LB & Cisco ISE Cluster — Production Deployment Guide
 
-Это полное практическое руководство для ввода в эксплуатацию пары балансировщиков **ISE-LB (Ubuntu Server 24.04 LTS)** перед вашим 2-нодовым кластером **Cisco ISE**.
+This runbook walks through deploying a High-Availability pair of **ISE-LB** nodes on **Ubuntu Server 24.04 LTS** in front of a 2-node **Cisco ISE** cluster.
 
 ---
 
-## Шаг 1. Подготовка выделенного VLAN и IP-плана
+## Step 1. Dedicated VLAN & IP Addressing Plan
 
-Создайте в сети отдельный VLAN (например, **VLAN 99 — `ISE-CLUSTER`**) и выделите для него подсеть `/24` или `/28`. **Главное правило:** внутри этой подсети должны находиться **только** шлюз сети, 2 балансировщика и 2 сервера Cisco ISE (все коммутаторы, точки доступа, WLC и VPN-шлюзы остаются в своих Management/Network VLAN'ах).
+Place the two Load Balancers and two Cisco ISE nodes in a dedicated server VLAN (for example, `10.20.99.0/24` or a dedicated `/28`–`/29`). Keep network access devices (switches, WLCs, VPN gateways) in their separate Management / Network VLANs so Cisco ISE routes AAA replies cleanly back through the Load Balancer VIP.
 
 > [!NOTE]
-> Если в вашей существующей `/24` всё же окажется устройство, которое обратится к VIP балансировщика по RADIUS/TACACS+, в `iselb` включена автоматическая защита **`same_subnet_snat_fallback: true`**: для клиентов из локальной подсети `local_subnet` балансировщик автоматически подставляет свой `local_ip` (`LB-1` / `LB-2`) вместо IP клиента, чтобы Cisco ISE не отвечал напрямую по L2 мимо шлюза. При этом у такого локального устройства в настройках RADIUS/TACACS+ должен совпадать Shared Secret с записью `LB-1`/`LB-2` в Cisco ISE (а для CoA лучше всё равно держать свитчи в отдельных VLAN).
+> If an AAA client inside the same local subnet (`local_subnet`) ever queries the Floating VIP, `iselb` automatically engages **`same_subnet_snat_fallback: true`** and proxies that flow from `node.local_ip` (`LB-1` / `LB-2`) so Cisco ISE replies to the LB over L2 instead of bypassing it. Such same-subnet devices must share the LB's RADIUS/TACACS secret in ISE; keep production switches in separate VLANs for full real-IP visibility and CoA.
 
-Пример адресного плана (ваша текущая подсеть `10.20.99.0/24`):
+Example IP addressing plan (`10.20.99.0/24`):
 
-| Устройство | Роль | IP-адрес | Default Gateway |
+| Device | Role | IP Address | Default Gateway |
 | :--- | :--- | :--- | :--- |
-| Core Switch / Router | Шлюз VLAN (SVI) | `10.20.99.1/24` | — |
-| **LB-1** (`ise-lb1`, Ubuntu 24.04) | Балансировщик MASTER | `10.20.99.21/24` | `10.20.99.1` |
-| **LB-2** (`ise-lb2`, Ubuntu 24.04) | Балансировщик BACKUP | `10.20.99.22/24` | `10.20.99.1` |
-| **VRRP Floating VIP** | Общий адрес AAA + будущий шлюз ISE | **`10.20.99.20/24`** *(позже `.10`)* | — |
-| **Cisco ISE-1** | Primary PAN / MnT + PSN | `10.20.99.11/24` | `10.20.99.1` -> позже **`VIP`** |
-| **Cisco ISE-2** | Secondary PAN / MnT + PSN | `10.20.99.12/24` | `10.20.99.1` -> позже **`VIP`** |
-
-### Утилиты поэтапного перехода (установлены на обоих LB)
-
-1. **Переключение в режим `IP_TRANSPARENT` (после смены Default Gateway на обоих Cisco ISE на VIP балансировщика):**
-   ```bash
-   sudo iselb-transparent on
-   ```
-   Выполните на `LB-1` (`10.20.99.21`) и `LB-2` (`10.20.99.22`). До этого момента используется режим `transparent_source_ip: false`, чтобы ответы от ISE при `GW = 10.20.99.1` возвращались на LB по L2 без потерь.
-2. **Смена плавающего VIP с `10.20.99.20` на `10.20.99.10` в будущем:**
-   ```bash
-   sudo iselb-set-vip 10.20.99.10
-   ```
-   Выполните на `LB-1` и `LB-2` — скрипт атомарно обновит `config.yaml`, `iselb.nft` (CoA SNAT) и `keepalived.conf`, проверит конфиги и перезапустит службы.
+| Core Switch / Firewall | VLAN SVI Gateway | `10.20.99.1/24` | — |
+| **LB-1** (`ise-lb1`, Ubuntu 24.04) | Active Load Balancer (`MASTER`) | `10.20.99.21/24` | `10.20.99.1` |
+| **LB-2** (`ise-lb2`, Ubuntu 24.04) | Standby Load Balancer (`BACKUP`) | `10.20.99.22/24` | `10.20.99.1` |
+| **VRRP Floating VIP** | AAA Endpoint + ISE Default Gateway | **`10.20.99.20/24`** | — |
+| **Cisco ISE-1** | Primary PAN / MnT + PSN | `10.20.99.11/24` | **`10.20.99.20`** |
+| **Cisco ISE-2** | Secondary PAN / MnT + PSN | `10.20.99.12/24` | **`10.20.99.20`** |
 
 > [!IMPORTANT]
-> На межсетевых экранах/ACL между сетью управления свитчами и VLAN `10.20.99.0/24` разрешите:
-> * От свитчей/WLC к `10.20.99.10` (VIP): `UDP 1812`, `UDP 1813`, `TCP 49`
-> * От `10.20.99.10` (VIP) к свитчам/WLC: `UDP 1700`, `UDP 3799` (RADIUS CoA)
-> * От `10.20.99.11` и `10.20.99.12` (ISE): доступ к DNS, NTP, Active Directory, Syslog, админским ПК (`HTTPS 443`, `SSH 22`)
-> * От админских ПК к `10.20.99.2`, `10.20.99.3`, `10.20.99.10`: `TCP 8443` (Web-дашборд ISE-LB) и `TCP 22` (SSH)
+> **Firewall & NAT Rules:**
+> * **Disable NAT (`NAT: Disabled`)** on firewall policies between your switch Management VLAN (`MNG`) and `10.20.99.0/24` so Cisco ISE receives the true switch Management IPs rather than an intermediate firewall interface IP.
+> * Permit from Switches/WLCs to VIP (`10.20.99.20`): `UDP 1812`, `UDP 1813`, `TCP 49` (if TACACS+ is enabled).
+> * Permit from VIP (`10.20.99.20`) to Switches/WLCs: `UDP 1700`, `UDP 3799` (RADIUS CoA).
+> * Permit ISE nodes (`10.20.99.11`, `10.20.99.12`) to reach DNS, NTP, Active Directory, Cisco Smart Licensing (HTTPS 443), and Admin GUI access.
+> * Permit Admin workstations to LB nodes (`10.20.99.20`–`.22`): `TCP 8443` (HTTPS NOC Dashboard) and `TCP 22` (SSH).
 
 ---
 
-## Шаг 2. Установка балансировщиков LB-1 и LB-2 (Ubuntu Server 24.04 LTS)
+## Step 2. Deploy LB-1 and LB-2 (Ubuntu Server 24.04 LTS)
 
-Рекомендуемые ресурсы на каждую виртуальную машину (`LB-1` и `LB-2`):
-* **2 vCPU**, **2 GB RAM**, **20 GB Disk**, **1 vNIC** в VLAN `ISE-CLUSTER`.
-* Минимальная установка **Ubuntu Server 24.04 LTS** со статическим IP (`10.20.99.2` на `LB-1`, `10.20.99.3` на `LB-2`, шлюз `10.20.99.1`).
+Recommended VM sizing per Load Balancer:
+* **2 vCPU**, **2–4 GB RAM**, **20 GB Disk**, **1 vNIC** in the ISE Cluster VLAN.
+* Minimal **Ubuntu Server 24.04 LTS** with static IPs (`10.20.99.21` on `LB-1`, `10.20.99.22` on `LB-2`, default gateway `10.20.99.1`).
 
-### Вариант А: Интерактивный мастер (рекомендуется для первого запуска)
+### Option A: Interactive Installer (Recommended for First Setup)
 
-1. Скопируйте готовый релизный архив `dist\iselb-ubuntu-bundle.tar.gz` на `LB-1` и `LB-2`:
+1. Copy the release bundle `dist/iselb-ubuntu-bundle.tar.gz` to both VMs:
    ```powershell
-   scp .\dist\iselb-ubuntu-bundle.tar.gz ubuntu@10.20.99.2:/tmp/
-   scp .\dist\iselb-ubuntu-bundle.tar.gz ubuntu@10.20.99.3:/tmp/
+   scp .\dist\iselb-ubuntu-bundle.tar.gz root@10.20.99.21:/tmp/
+   scp .\dist\iselb-ubuntu-bundle.tar.gz root@10.20.99.22:/tmp/
    ```
-2. Подключитесь по SSH к **`LB-1` (`10.20.99.2`)** и запустите мастер:
+2. SSH into **`LB-1` (`10.20.99.21`)** and run the installer:
    ```bash
    cd /tmp
    tar -xzf iselb-ubuntu-bundle.tar.gz
    cd iselb-bundle
    sudo ./install.sh
    ```
-   Мастер спросит роль (`1 = LB-1 MASTER`), интерфейс, IP-адреса `LB-1`, `LB-2`, `VIP`, `ISE-1`, `ISE-2`, режим CoA SNAT (`yes`) и секреты. **Сохраните выведенные в конце `VRRP Password`, `Peer Sync Secret` и `RADIUS Probe Secret`!**
-3. Подключитесь по SSH к **`LB-2` (`10.20.99.3`)**, распакуйте архив и запустите `sudo ./install.sh`:
-   * Выберите роль **`2 = LB-2 BACKUP`**.
-   * Введите **те же самые** `VRRP Password`, `Peer Sync Secret`, `RADIUS Probe Secret` и `VIP`.
-4. Проверьте работу кластера балансировщиков:
+   Select role **`1 = LB-1 MASTER`** and enter your network IPs and secrets. **Save the printed `VRRP Password`, `Peer Sync Secret`, and `RADIUS Probe Secret`.**
+3. SSH into **`LB-2` (`10.20.99.22`)**, extract the bundle, and run `sudo ./install.sh`:
+   * Select role **`2 = LB-2 BACKUP`**.
+   * Enter the **exact same** `VRRP Password`, `Peer Sync Secret`, `RADIUS Probe Secret`, and `VIP`.
+4. Verify VRRP and Peer Sync:
    ```bash
-   # На LB-1 должен быть виден VIP 10.20.99.10 на сетевом интерфейсе:
+   # On LB-1, verify the Floating VIP is attached to your interface:
    ip -4 addr show
 
-   # Проверка статуса обоих LB и синхронизации Peer:
-   iselb status --pass '<ВАШ_ПАРОЛЬ_ADMIN>'
+   # Check cluster status and Peer Sync from CLI:
+   iselb status --pass '<ADMIN_PASSWORD>'
    ```
-   Откройте в браузере **`https://10.20.99.10:8443`** — вы увидите дашборд активного `LB-1 (MASTER)` и статус подключённого соседа `LB-2 (BACKUP)`.
+   Open **`https://10.20.99.20:8443`** in your browser to access the NOC Web Dashboard.
 
-### Вариант Б: Раскатка через Ansible
-Отредактируйте `deploy/ansible/inventory.ini.example` (сохраните как `inventory.ini`) и `deploy/ansible/group_vars/all.yml`, затем выполните:
+### Option B: Automated Ansible Deployment
+Copy `deploy/ansible/inventory.ini.example` to `deploy/ansible/inventory.ini`, adjust `deploy/ansible/group_vars/all.yml`, and run:
 ```bash
 ansible-playbook -i deploy/ansible/inventory.ini deploy/ansible/site.yml
 ```
 
+### Staged Migration Helpers (CLI & Web UI)
+You can also manage transitions live from the **Configuration** tab in the Web UI (synced automatically to both LBs) or via installed CLI helpers on both nodes:
+* **Switch between Standard Proxy and `IP_TRANSPARENT`** (enable `on` once Cisco ISE Default Gateway points to the LB VIP):
+  ```bash
+  sudo iselb-transparent on
+  ```
+* **Migrate Floating VIP** (atomically updates `config.yaml`, `iselb.nft`, `keepalived.conf`, and reloads):
+  ```bash
+  sudo iselb-set-vip 10.20.99.10
+  ```
+
 ---
 
-## Шаг 3. Настройка 2-нодового кластера Cisco ISE
+## Step 3. Configure the 2-Node Cisco ISE Cluster
 
-### 3.1. Сетевая настройка Default Gateway на ISE-1 и ISE-2
-Подключитесь по SSH/консоли к **каждому** серверу Cisco ISE и укажите шлюзом по умолчанию плавающий **VIP балансировщика (`10.20.99.10`)**:
+### 3.1. Set Default Gateway to the LB Floating VIP
+From the **vSphere / hypervisor console** of both `ISE-1` (`10.20.99.11`) and `ISE-2` (`10.20.99.12`):
 ```text
 ise-1/admin# configure terminal
-ise-1/admin(config)# interface GigabitEthernet 0
-ise-1/admin(config-GigabitEthernet)# ip address 10.20.99.11 255.255.255.0
-ise-1/admin(config-GigabitEthernet)# exit
-ise-1/admin(config)# ip default-gateway 10.20.99.10
+ise-1/admin(config)# ip default-gateway 10.20.99.20
 ise-1/admin(config)# exit
 ise-1/admin# write memory
 ```
-Аналогично на `ise-2` с адресом `10.20.99.12` и `ip default-gateway 10.20.99.10`.
-Проверьте из CLI ISE, что доступны и `10.20.99.10`, и ваш DNS / Active Directory / админская подсеть:
+*(If a stale route to `10.20.99.1` remains in `show ip route`, run `no ip default-gateway 10.20.99.1` before setting `ip default-gateway 10.20.99.20`.)*
+
+Verify routing and outbound connectivity (AD, DNS, Internet/Smart Licensing):
 ```text
-ise-1/admin# ping 10.20.99.10
-ise-1/admin# ping <IP_ВАШЕГО_DNS_ИЛИ_AD>
+ise-1/admin# show ip route
+ise-1/admin# ping 10.20.99.20
+ise-1/admin# ping 10.20.99.1
+ise-1/admin# ping 8.8.8.8
 ```
+Once both ISE nodes use the LB VIP as their default gateway, enable **`Transparent Source IP`** via the Web UI (`Overview → Quick Cluster Switches`) or `sudo iselb-transparent on`.
 
-### 3.2. Сборка 2-нодового кластера Cisco ISE (High Availability)
-Так как `ISE-1` (`10.20.99.11`) и `ISE-2` (`10.20.99.12`) находятся в одном L2 VLAN, их внутренняя репликация БД пойдёт напрямую без нагрузки на LB:
-1. Убедитесь, что на обеих нодах ISE настроены одинаковые DNS, NTP и корректные FQDN (`ise1.domain.local`, `ise2.domain.local`) с прямыми и обратными записями (A + PTR).
-2. На **`ISE-1`** откройте *Administration > System > Deployment*:
-   * Нажмите **Make Primary** (персоны: `Primary Administration`, `Primary Monitoring`, `Policy Service` — включите `Enable Session Services` и `Enable Device Admin Service` при наличии лицензии Device Admin).
-3. На **`ISE-1`** в *Deployment* нажмите **Register** и добавьте `ISE-2`:
-   * Выберите роли для `ISE-2`: `Secondary Administration`, `Secondary Monitoring`, `Policy Service` (также включите Session Services и Device Admin).
-4. Дождитесь статуса `Sync Completed` (зелёная галочка). В *Administration > System > Deployment > Primary PAN* при желании включите **Auto-Failover** (если есть 3-я нода-арбитр или мониторинг).
+### 3.2. Form the 2-Node Cisco ISE Cluster
+Because `ISE-1` and `ISE-2` share the same L2 VLAN, ISE database replication runs directly between `.11` and `.12` without traversing the load balancer:
+1. Ensure identical NTP, DNS (forward A + reverse PTR records), and valid FQDN certificates on both nodes.
+2. On **`ISE-1`**, open **Administration → System → Deployment**, select `ISE-1`, click **Make Primary**, and enable **Policy Service** (`Enable Session Services`, plus `Enable Device Admin Service` only if you hold a Device Admin license for TACACS+).
+3. Click **Register** on `ISE-1` to join **`ISE-2`** as Secondary PAN / MnT + PSN. Wait for `Sync Completed`.
 
-### 3.3. Регистрация LB-1 и LB-2 в Cisco ISE для Health-Check'ов
-Чтобы активные RADIUS-зонды нашего балансировщика получали подписанный ответ от ISE (включая проверку `Message-Authenticator` RFC 3579):
-1. Откройте на Primary PAN (`ISE-1`): *Administration > Network Resources > Network Devices > Add*.
-2. Добавьте **`ISE-LB-1`** (`IP Address: 10.20.99.2`) и **`ISE-LB-2`** (`IP Address: 10.20.99.3`) — или одной записью с диапазоном `10.20.99.2`–`10.20.99.3`.
-3. Включите галочку **RADIUS Authentication Settings** и укажите **тот же самый Shared Secret**, который вы задали при установке `install.sh` (`RADIUS Probe Secret`).
-4. *(Рекомендуется для чистоты логов и нулевой нагрузки на AD)* В *Policy > Policy Sets* создайте самый верхний Policy Set **`LB-HealthCheck`**:
-   * Condition: `Network Access:UserName EQUALS ise-lb-healthcheck` AND `DEVICE:Device IP Address IN (10.20.99.2, 10.20.99.3)`
-   * Authentication Policy: `Use = Internal Users` (пользователь не существует в Internal Users -> ISE мгновенно вернёт подписанный `Access-Reject` за ~1–2 мс, не обращаясь к Active Directory!).
-   * В *Operations > RADIUS > Live Logs* при желании отфильтруйте `ise-lb-healthcheck` в сохранённом фильтре.
-
-Сразу после этого откройте **`https://10.20.99.10:8443`** — оба сервера `ISE-1` и `ISE-2` станут зелёными (**`RADIUS: UP`**, **`TACACS+: UP`**) с реальной задержкой отклика!
+### 3.3. Register LB-1 and LB-2 as Network Devices for Active Health Probes
+1. On Primary PAN (`ISE-1`), go to **Administration → Network Resources → Network Devices → Add**.
+2. Name: `ISE-LoadBalancers`.
+3. Add both Load Balancer real IPs (`10.20.99.21/32` and `10.20.99.22/32`, or an IP Range `10.20.99.21` – `10.20.99.22`).
+4. Check **RADIUS Authentication Settings** and enter the exact **RADIUS Probe Shared Secret** configured in `iselb` (our probe automatically includes RFC 3579 `Message-Authenticator` for BLAST-RADIUS compliance). Click **Submit**.
+5. *(Recommended)* Create a top Policy Set **`LB-HealthCheck`** matching `Network Access:UserName EQUALS ise-lb-healthcheck` and `DEVICE:Device IP Address IN (10.20.99.21, 10.20.99.22)` using `Internal Users` so ISE answers in ~1–10 ms without querying Active Directory.
+6. *(Optional)* If you do not use TACACS+ (`Device Admin`), turn off the **`TACACS+ (TCP 49)`** toggle right in the ISE-LB Web Dashboard — port `49` listeners and probes stop immediately across both LBs with zero error alarms.
 
 ---
 
-## Шаг 4. Настройка коммутаторов Cisco IOS-XE и WLC C9800
+## Step 4. Configure Cisco Switches (IOS-XE) & Catalyst 9800 WLC
 
-Благодаря нашей функции **CoA SNAT -> VIP** и прозрачному **IP_TRANSPARENT**, на всех коммутаторах и контроллерах Wi-Fi нужно указывать **только один IP-адрес — `10.20.99.10` (VIP)**!
+With `IP_TRANSPARENT` and `CoA SNAT -> VIP` enabled, every switch and WLC only needs to point to the **single Floating VIP (`10.20.99.20`)**. You can also copy a live pre-filled snippet directly from the **Logs & Cisco CLI** tab in the Web Dashboard.
 
-### Пример для коммутатора Cisco Catalyst IOS-XE (802.1X/MAB + CoA + TACACS+)
+### Cisco Catalyst IOS-XE Example
 ```cisco
 ! === RADIUS (802.1X / MAB) ===
-radius server ISE-VIP
- address ipv4 10.20.99.10 auth-port 1812 acct-port 1813
+radius server ISE-LB-VIP
+ address ipv4 10.20.99.20 auth-port 1812 acct-port 1813
  timeout 3
  retransmit 3
- key <ВАШ_RADIUS_KEY_ДЛЯ_СВИТЧЕЙ>
+ key <SWITCH_RADIUS_SHARED_SECRET>
 
 aaa group server radius ISE-RADIUS-GRP
- server name ISE-VIP
+ server name ISE-LB-VIP
  deadtime 5
 
-! === RADIUS CoA (только один client = VIP благодаря CoA SNAT!) ===
+ip radius source-interface Vlan<MNG_VLAN_ID>
+
+! === RADIUS CoA (Single VIP via CoA SNAT) ===
 aaa server radius dynamic-author
- client 10.20.99.10 server-key <ВАШ_RADIUS_KEY_ДЛЯ_СВИТЧЕЙ>
+ client 10.20.99.20 server-key <SWITCH_RADIUS_SHARED_SECRET>
  port 1700
  auth-type any
 
-! === TACACS+ (Device Admin) ===
+! === TACACS+ (Device Admin — omit if TACACS+ is disabled) ===
 tacacs server ISE-TACACS-VIP
- address ipv4 10.20.99.10
+ address ipv4 10.20.99.20
  single-connection
- key <ВАШ_TACACS_KEY_ДЛЯ_СВИТЧЕЙ>
+ key <SWITCH_TACACS_SHARED_SECRET>
 
 aaa group server tacacs+ ISE-TACACS-GRP
  server name ISE-TACACS-VIP
+
+ip tacacs source-interface Vlan<MNG_VLAN_ID>
 ```
 
 > [!TIP]
-> Не забудьте добавить сами коммутаторы и WLC в Cisco ISE (*Administration > Network Resources > Network Devices*) под их **реальными IP-адресами** (например `10.50.0.5`) с соответствующими ключами RADIUS и TACACS+ — благодаря `IP_TRANSPARENT` Cisco ISE увидит каждый свитч под его настоящим IP!
+> Register every switch and WLC in Cisco ISE (*Administration → Network Resources → Network Devices*) using its **real Management IP** (`Vlan<MNG_VLAN_ID>`).
 
-### Пример для Wi-Fi контроллера Cisco Catalyst 9800 WLC
-* *Configuration > Security > AAA > Servers / Groups > RADIUS > Servers > Add*:
-  * Name: `ISE-VIP`, Server Address: `10.20.99.10`, Auth Port: `1812`, Acct Port: `1813`, Key: `<WLC_RADIUS_KEY>`
-  * Включите **Support for CoA** (порт `1700`, тот же `10.20.99.10`).
-* За счёт разбора `Calling-Station-Id` (MAC-адрес Wi-Fi клиента) наш балансировщик автоматически распределит беспроводных пользователей одного контроллера 50/50 между `ISE-1` и `ISE-2`!
-
----
-
-## Шаг 5. Проверка отказоустойчивости и регламент обновления ISE
-
-### 5.1. Тест падения активного балансировщика (`LB-1`)
-1. Откройте на `LB-2` мониторинг: `watch -n 1 "ip -4 addr show | grep 10.20.99.10"`
-2. На `LB-1` выполните `sudo systemctl stop iselb` (или перезагрузите `LB-1`).
-3. Через ~1–2 секунды `Keepalived` перебросит VIP `10.20.99.10` на `LB-2`, отправит Gratuitous ARP, а `LB-2` подхватит реплицированную таблицу сессий без обрыва аутентификации пользователей.
-4. После возврата `LB-1` в строй `Keepalived` выждет `preempt_delay 10` (чтобы `LB-1` успел синхронизировать таблицу сессий от `LB-2`) и плавно вернёт роль `MASTER`.
-
-### 5.2. Установка патча или перезагрузка Cisco ISE без простоя (Maintenance Mode)
-1. Откройте **`https://10.20.99.10:8443`** (или выполните на LB команду `iselb maintenance ise-2 on --pass '<ПАРОЛЬ>'`).
-2. Нажмите **«Ввести в Maintenance»** на карточке `ISE-2`. Статус мгновенно синхронизируется между `LB-1` и `LB-2`, а весь трафик RADIUS и TACACS+ сразу перейдёт на `ISE-1`.
-3. Спокойно установите патч и перезагрузите `ISE-2` (это занимает 10–15 минут).
-4. После того как в дашборде `ISE-2` покажет **`RADIUS: UP`** и **`TACACS+: UP`**, нажмите **«Вернуть в работу»**.
-5. Повторите ту же процедуру для `ISE-1`.
+### Cisco Catalyst 9800 WLC
+* Navigate to **Configuration → Security → AAA → Servers / Groups → RADIUS → Servers → Add**:
+  * Address: `10.20.99.20`, Auth Port `1812`, Acct Port `1813`, enable **Support for CoA** (`1700`).
+* ISE-LB parses `Calling-Station-Id` (client MAC) inside every wireless RADIUS packet to split WLC clients 50/50 across `ISE-1` and `ISE-2` while preserving full `802.1X` + `Accounting` stickiness.
 
 ---
 
-## Полезные команды диагностики на Linux (LB-1 / LB-2)
+## Step 5. Failover Testing & Zero-Downtime ISE Patching
+
+### Test Active Load Balancer Failover (`LB-1 -> LB-2`)
+1. On `LB-1`, stop `iselb` (`sudo systemctl stop iselb`) or reboot `LB-1`.
+2. Within ~2–3 seconds, `Keepalived` migrates the Floating VIP (`10.20.99.20`) to `LB-2` and sends Gratuitous ARP; `LB-2` serves traffic seamlessly using the peer-synced sticky session table.
+3. Start `iselb` back on `LB-1` (`sudo systemctl start iselb`) — VIP returns cleanly to `LB-1`.
+
+### Zero-Downtime Cisco ISE Upgrade / Patch Procedure
+1. Open **`https://10.20.99.20:8443`** and click **`Enter Maintenance`** on **`ISE-2`** (automatically replicated to both `LB-1` and `LB-2`).
+2. All AAA traffic shifts immediately to `ISE-1`. Patch and reboot `ISE-2` (10–15 minutes).
+3. Once `ISE-2` shows green **`UP`** in the dashboard, click **`Resume Traffic`**, then repeat for `ISE-1`.
+
+---
+
+## Useful Linux Diagnostics (`LB-1` / `LB-2`)
 
 ```bash
-# Статус службы и логи в реальном времени
+# Service health and live logs
 sudo systemctl status iselb keepalived
 sudo journalctl -u iselb -f
 
-# Консольный статус кластера и поиск клиента по MAC
-iselb status --pass '<ПАРОЛЬ>'
-iselb sessions --search 0050.56 --pass '<ПАРОЛЬ>'
+# CLI cluster summary and MAC session lookup (any Cisco MAC format works)
+iselb status --pass '<ADMIN_PASSWORD>'
+iselb sessions --search 0050.56 --pass '<ADMIN_PASSWORD>'
 
-# Проверка правил прозрачной переадресации nftables и Policy Routing
+# Inspect transparent interception rules and policy routing
 sudo nft list table ip iselb
 ip rule show
 ip route show table 100
 
-# Проверка того, что пакеты от ISE-1 возвращаются с реальными IP свитчей
-sudo tcpdump -ni any 'udp port 1812 or udp port 1813 or udp port 1700 or tcp port 49'
+# Verify preserved NAD source IPs on the wire
+sudo tcpdump -nn -e -i any 'udp port 1812 or udp port 1813 or udp port 1700 or tcp port 49'
 ```
