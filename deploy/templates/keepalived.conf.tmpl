@@ -1,0 +1,45 @@
+global_defs {
+    router_id __NODE_ID__
+    enable_script_security
+    script_user root
+}
+
+vrrp_script chk_iselb {
+    script "/usr/bin/curl -skf --max-time 1 https://127.0.0.1:8443/healthz"
+    interval 1
+    timeout 1
+    fall 2
+    rise 2
+    weight -50
+}
+
+vrrp_instance VI_ISELB {
+    state __VRRP_STATE__
+    interface __IFACE__
+    virtual_router_id __VRID__
+    priority __PRIORITY__
+    advert_int 1
+
+    # Unicast VRRP avoids multicast IGMP snooping issues on VMware ESXi / Proxmox / Hyper-V
+    unicast_src_ip __LOCAL_IP__
+    unicast_peer {
+        __PEER_IP__
+    }
+
+    authentication {
+        auth_type PASS
+        auth_pass __VRRP_PASS__
+    }
+
+    virtual_ipaddress {
+        __VIP__/__PREFIX__ dev __IFACE__
+    }
+
+    garp_master_delay 1
+    garp_master_repeat 3
+    garp_master_refresh 60
+
+    track_script {
+        chk_iselb
+    }
+}

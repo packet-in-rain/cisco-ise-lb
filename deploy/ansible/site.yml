@@ -1,0 +1,57 @@
+---
+- name: Deploy Custom Cisco ISE HA Load Balancer (ISE-LB)
+  hosts: iselb_nodes
+  become: true
+
+  tasks:
+    - name: Upload release bundle to target node
+      ansible.builtin.copy:
+        src: "{{ iselb_bundle_local_path }}"
+        dest: /tmp/iselb-ubuntu-bundle.tar.gz
+        mode: "0644"
+
+    - name: Extract release bundle
+      ansible.builtin.unarchive:
+        src: /tmp/iselb-ubuntu-bundle.tar.gz
+        dest: /tmp
+        remote_src: true
+
+    - name: Render non-interactive installer answers file
+      ansible.builtin.copy:
+        dest: /tmp/iselb-answers.env
+        mode: "0600"
+        content: |
+          ROLE="{{ iselb_role }}"
+          NODE_ID="{{ inventory_hostname }}"
+          IFACE="{{ iselb_interface }}"
+          LOCAL_IP="{{ iselb_local_ip }}"
+          PREFIX="{{ iselb_prefix }}"
+          VLAN_CIDR="{{ iselb_vlan_cidr }}"
+          PEER_IP="{{ iselb_peer_ip }}"
+          VIP="{{ iselb_vip }}"
+          VRID="{{ iselb_vrid }}"
+          ISE1_IP="{{ iselb_ise1_ip }}"
+          ISE2_IP="{{ iselb_ise2_ip }}"
+          TRANSPARENT_SOURCE_IP="{{ iselb_transparent_source_ip | default('true') }}"
+          COA_SNAT="{{ iselb_coa_snat }}"
+          RADIUS_SECRET="{{ iselb_radius_secret }}"
+          VRRP_PASS="{{ iselb_vrrp_pass }}"
+          PEER_SECRET="{{ iselb_peer_secret }}"
+          ADMIN_PASS="{{ iselb_admin_pass }}"
+
+    - name: Run ISE-LB automated installer
+      ansible.builtin.command:
+        cmd: /tmp/iselb-bundle/install.sh --env-file /tmp/iselb-answers.env --non-interactive
+      register: install_out
+      changed_when: true
+
+    - name: Remove temporary secrets file
+      ansible.builtin.file:
+        path: /tmp/iselb-answers.env
+        state: absent
+
+    - name: Verify local /healthz endpoint
+      ansible.builtin.uri:
+        url: https://127.0.0.1:8443/healthz
+        validate_certs: false
+        status_code: 200

@@ -1,0 +1,15 @@
+# Compiled binaries & build artifacts
+/iselb
+/iselb.exe
+/dist/*.exe
+/dist/*-linux-amd64
+/dist/*.tar.gz
+
+# Local lab configs / certs / state
+*.log
+*.pem
+*.key
+*.crt
+config.local.yaml
+.DS_Store
+Thumbs.db

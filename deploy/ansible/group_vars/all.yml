@@ -1,0 +1,18 @@
+# Общие параметры кластера ISE-LB для Ansible-раскатки (10.20.99.0/24)
+iselb_bundle_local_path: "../../dist/iselb-ubuntu-bundle.tar.gz"
+iselb_interface: "ens33"
+iselb_prefix: "24"
+iselb_vlan_cidr: "10.20.99.0/24"
+iselb_vip: "10.20.99.20"
+iselb_vrid: "51"
+
+iselb_ise1_ip: "10.20.99.11"
+iselb_ise2_ip: "10.20.99.12"
+iselb_transparent_source_ip: "false"
+iselb_coa_snat: "yes"
+
+# ОБЯЗАТЕЛЬНО замените секреты перед продом (рекомендуется ansible-vault)
+iselb_radius_secret: "CHANGE_ME_ISE_RADIUS_SECRET"
+iselb_vrrp_pass: "IseVrrp1"
+iselb_peer_secret: "CHANGE_ME_PEER_SYNC_TOKEN_32CHARS"
+iselb_admin_pass: "CHANGE_ME_ADMIN_PASSWORD"

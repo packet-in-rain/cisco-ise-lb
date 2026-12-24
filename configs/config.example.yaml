@@ -1,0 +1,92 @@
+# Пример боевой конфигурации ISE-LB для VLAN кластера Cisco ISE (10.20.99.0/24)
+# Топология:
+#   Core SVI (шлюз сети):      10.20.99.1
+#   LB-1 (MASTER):             10.20.99.21 (Default GW = 10.20.99.1)
+#   LB-2 (BACKUP):             10.20.99.22 (Default GW = 10.20.99.1)
+#   Плавающий VRRP VIP:        10.20.99.20 (в будущем 10.20.99.10)
+#   Cisco ISE-1 (Primary):     10.20.99.11
+#   Cisco ISE-2 (Secondary):   10.20.99.12
+
+node:
+  id: lb-1
+  interface: ens33
+  local_ip: 10.20.99.21
+  local_subnet: 10.20.99.0/24
+  vip: 10.20.99.20
+  # true = Linux IP_TRANSPARENT (включать, когда Default Gateway на ISE указывает на VIP балансировщика)
+  transparent_source_ip: false
+  # true = если запрос вдруг пришёл от соседа из этой же подсети (local_subnet),
+  # автоматически отправлять его от node.local_ip, чтобы ISE не отвечал мимо балансировщика по L2
+  same_subnet_snat_fallback: true
+
+listeners:
+  # Слушаем прямо на плавающем VIP (с IP_FREEBIND — поднимается даже на BACKUP-ноде)
+  bind_ip: 10.20.99.20
+  radius_auth_port: 1812
+  radius_acct_port: 1813
+  tacacs_port: 49
+  udp_session_timeout: 15s
+  tcp_connect_timeout: 5s
+  tcp_idle_timeout: 10m
+
+coa:
+  # Подменять адрес отправителя исходящих CoA-пакетов от ISE-1/ISE-2 на VIP балансировщика (через nftables)
+  snat_to_vip: true
+  ports: [1700, 3799]
+
+persistence:
+  # Липкость RADIUS (1812+1813) по Calling-Station-Id (MAC) и TACACS+ (TCP 49) по IP свитча
+  radius_ttl: 60m
+  tacacs_ttl: 30m
+  max_entries: 200000
+
+health_check:
+  enabled: true
+  interval: 5s
+  timeout: 2s
+  # 2 ошибки подряд (~10 сек) -> мгновенный вывод неисправного сервиса из ротации
+  fail_threshold: 2
+  # 3 успеха подряд (~15 сек) -> защита от «мигания» при долгой загрузке Cisco ISE
+  rise_threshold: 3
+  # Защита от полной блокировки AAA, если на обеих нодах случайно сменили секрет проверки
+  fail_open_on_all_down: true
+  # Тестовый пользователь RADIUS (в ISE достаточно вернуть Reject или Accept без обращения в AD)
+  radius_username: ise-lb-healthcheck
+  radius_password: HealthCheckDummyPass!
+  # Общий RADIUS Shared Secret, прописанный в Cisco ISE для Network Devices (LB-1 и LB-2)
+  radius_secret: CHANGE_ME_ISE_RADIUS_SECRET
+
+backends:
+  - id: ise-1
+    name: Cisco ISE Primary (PSN-1)
+    ip: 10.20.99.11
+    radius_auth_port: 1812
+    radius_acct_port: 1813
+    tacacs_port: 49
+    weight: 100
+
+  - id: ise-2
+    name: Cisco ISE Secondary (PSN-2)
+    ip: 10.20.99.12
+    radius_auth_port: 1812
+    radius_acct_port: 1813
+    tacacs_port: 49
+    weight: 100
+
+peer:
+  enabled: true
+  listen_addr: 10.20.99.21:7946
+  remote_addr: 10.20.99.22:7946
+  secret: CHANGE_ME_PEER_SYNC_TOKEN
+  sync_interval: 1s
+
+admin:
+  listen_addr: 0.0.0.0:8443
+  tls_enabled: true
+  tls_auto_dir: /etc/iselb/tls
+  # tls_cert_file: /etc/iselb/tls/custom.crt
+  # tls_key_file: /etc/iselb/tls/custom.key
+  username: admin
+  # Можно указать открытый пароль или "sha256:<hex>"
+  password: CHANGE_ME_ADMIN_PASSWORD
+  metrics_without_auth: true

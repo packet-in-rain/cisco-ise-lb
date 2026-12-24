@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ISE-LB — Cisco ISE AAA Load Balancer</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="toast" class="toast hidden"></div>
+
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="header-top">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+              <path d="M9 12l2 2 4-4"/>
+            </svg>
+          </div>
+          <div>
+            <div class="brand-row">
+              <h1>ISE-LB</h1>
+              <span class="ver-tag" id="hdr-version">v1.0.0</span>
+              <span class="brand-sub">Cisco ISE HA Load Balancer</span>
+            </div>
+            <div class="subtitle mono" id="node-subtitle">Connecting to node...</div>
+          </div>
+        </div>
+
+        <div class="header-pills">
+          <span class="pill" id="pill-vrrp"><span class="dot"></span>VRRP: ...</span>
+          <span class="pill" id="pill-peer">Peer: ...</span>
+          <span class="pill neutral" id="pill-uptime">Uptime: ...</span>
+          <button class="btn ghost tiny" id="btn-live-toggle" onclick="toggleAutoRefresh()" title="Pause / Resume live polling">
+            <span class="live-dot" id="live-dot"></span>
+            <span id="live-label">Live 2s</span>
+          </button>
+        </div>
+      </div>
+
+      <nav class="nav-tabs" role="tablist">
+        <button class="nav-tab active" data-tab="overview" onclick="switchTab('overview')">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+          Overview
+        </button>
+        <button class="nav-tab" data-tab="sessions" onclick="switchTab('sessions')">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          Sticky Sessions
+          <span class="tab-badge" id="tab-sessions-count">0</span>
+        </button>
+        <button class="nav-tab" data-tab="config" onclick="switchTab('config')">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          Configuration
+        </button>
+        <button class="nav-tab" data-tab="logs" onclick="switchTab('logs')">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          Logs &amp; Cisco CLI
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- ==================== TAB 1: OVERVIEW ==================== -->
+    <div id="tab-overview" class="tab-view">
+      <!-- KPI Strip -->
+      <section class="kpi-grid">
+        <div class="kpi-card clickable" onclick="openConfigFocus('cfg-vip')" title="Click to change Floating VIP">
+          <div class="kpi-head">
+            <span>Floating VIP</span>
+            <span class="kpi-action">Edit ✎</span>
+          </div>
+          <div class="kpi-value mono" id="stat-vip">—</div>
+          <div class="kpi-foot" id="stat-vip-sub">VRRP Active Endpoint</div>
+        </div>
+
+        <div class="kpi-card clickable" onclick="switchTab('sessions')">
+          <div class="kpi-head">
+            <span>Pinned Clients</span>
+            <span class="kpi-action">Inspect →</span>
+          </div>
+          <div class="kpi-value tabular" id="stat-total-sessions">0</div>
+          <div class="kpi-foot" id="stat-sessions-sub">RADIUS: 0 • TACACS+: 0</div>
+        </div>
+
+        <div class="kpi-card">
+          <div class="kpi-head">
+            <span>Live AAA Rate</span>
+            <span class="kpi-meta mono" id="stat-rate-total">0 total</span>
+          </div>
+          <div class="kpi-spark-row">
+            <div class="kpi-value tabular"><span id="stat-rps">0.0</span> <span class="unit">pkt/s</span></div>
+            <svg id="sparkline-svg" class="sparkline" viewBox="0 0 120 34" preserveAspectRatio="none"></svg>
+          </div>
+          <div class="kpi-foot">60s real-time AAA throughput</div>
+        </div>
+
+        <div class="kpi-card clickable" onclick="openConfigFocus('cfg-transparent')">
+          <div class="kpi-head">
+            <span>Routing &amp; CoA</span>
+            <span class="kpi-action">Tune ✎</span>
+          </div>
+          <div class="kpi-value" id="stat-transparent">—</div>
+          <div class="kpi-foot" id="stat-coa-sub">CoA SNAT: —</div>
+        </div>
+      </section>
+
+      <!-- Quick Protocol & Mode Toggle Bar -->
+      <section class="panel quick-bar">
+        <div class="quick-bar-title">
+          <span class="badge-dot"></span>
+          <span>Quick Cluster Switches</span>
+          <span class="muted small">(Synced instantly to both LB-1 &amp; LB-2)</span>
+        </div>
+        <div class="quick-toggles">
+          <label class="quick-toggle">
+            <div class="qt-info">
+              <div class="qt-name">RADIUS <span class="mono muted small" id="qt-radius-ports">1812/1813</span></div>
+              <div class="qt-desc">802.1X / MAB / VPN</div>
+            </div>
+            <div class="switch">
+              <input type="checkbox" id="qt-radius" onchange="quickToggle('radius_enabled', this.checked)">
+              <span class="slider"></span>
+            </div>
+          </label>
+
+          <label class="quick-toggle">
+            <div class="qt-info">
+              <div class="qt-name">TACACS+ <span class="mono muted small" id="qt-tacacs-port">TCP 49</span></div>
+              <div class="qt-desc">Device Admin proxy &amp; probes</div>
+            </div>
+            <div class="switch">
+              <input type="checkbox" id="qt-tacacs" onchange="quickToggle('tacacs_enabled', this.checked)">
+              <span class="slider"></span>
+            </div>
+          </label>
+
+          <label class="quick-toggle">
+            <div class="qt-info">
+              <div class="qt-name">Transparent IP</div>
+              <div class="qt-desc">Preserve real NAD Source IP</div>
+            </div>
+            <div class="switch">
+              <input type="checkbox" id="qt-transparent" onchange="quickToggle('transparent_source_ip', this.checked)">
+              <span class="slider"></span>
+            </div>
+          </label>
+
+          <label class="quick-toggle">
+            <div class="qt-info">
+              <div class="qt-name">CoA SNAT → VIP</div>
+              <div class="qt-desc">UDP 1700 / 3799 outbound</div>
+            </div>
+            <div class="switch">
+              <input type="checkbox" id="qt-coa" onchange="quickToggle('coa_snat_to_vip', this.checked)">
+              <span class="slider"></span>
+            </div>
+          </label>
+        </div>
+      </section>
+
+      <!-- Live Visual Cluster Topology -->
+      <section class="panel">
+        <div class="section-header">
+          <div>
+            <h2>Live Cluster Topology</h2>
+            <div class="small muted">Real-time packet flow from Network Devices through VRRP HA pair to Cisco ISE PSNs</div>
+          </div>
+          <span class="small muted mono" id="topo-subnet">—</span>
+        </div>
+        <div class="topology-flow" id="topology-flow"></div>
+      </section>
+
+      <!-- Cisco ISE Nodes Grid -->
+      <section>
+        <div class="section-header">
+          <div>
+            <h2>Cisco ISE Policy Service Nodes</h2>
+            <div class="small muted">Independent service health probes, traffic distribution &amp; zero-downtime Maintenance controls</div>
+          </div>
+          <button class="btn secondary tiny" onclick="switchTab('config')">+ Manage Nodes</button>
+        </div>
+        <div class="backends-grid" id="backends-grid"></div>
+      </section>
+
+      <!-- Compact Recent Events -->
+      <section class="panel">
+        <div class="section-header">
+          <h2>Recent Cluster Events</h2>
+          <button class="btn ghost tiny" onclick="switchTab('logs')">View All &amp; Cisco CLI →</button>
+        </div>
+        <div class="events-list compact" id="overview-events-list"></div>
+      </section>
+    </div>
+
+    <!-- ==================== TAB 2: STICKY SESSIONS ==================== -->
+    <div id="tab-sessions" class="tab-view hidden">
+      <section class="panel">
+        <div class="section-header wrap">
+          <div>
+            <h2>Sticky Session Persistence Table</h2>
+            <div class="small muted">Calling-Station-Id (normalized MAC) for RADIUS Auth+Acct correlation • NAD Source IP for TACACS+</div>
+          </div>
+          <div class="session-toolbar">
+            <div class="filter-pills" id="session-proto-filters">
+              <button class="fpill active" data-proto="all" onclick="setSessionProtoFilter('all')">All</button>
+              <button class="fpill" data-proto="radius" onclick="setSessionProtoFilter('radius')">RADIUS</button>
+              <button class="fpill" data-proto="tacacs" onclick="setSessionProtoFilter('tacacs')">TACACS+</button>
+            </div>
+            <input type="text" id="session-search" class="search-input" placeholder="Search MAC (00:50:56 / 0050.56 / 00-50-56), NAD IP, user, ISE...">
+            <button class="btn secondary" onclick="fetchSessions()">Refresh</button>
+            <button class="btn danger" onclick="flushAllSessions()">Flush All</button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Protocol</th>
+                <th>Persistence Key</th>
+                <th>Switch / NAD IP</th>
+                <th>Username</th>
+                <th>Assigned ISE</th>
+                <th>Packets</th>
+                <th>TTL Remaining</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="sessions-tbody">
+              <tr><td colspan="8" class="empty">No active sticky sessions</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <!-- ==================== TAB 3: CONFIGURATION ==================== -->
+    <div id="tab-config" class="tab-view hidden">
+      <div id="config-error" class="alert-error hidden"></div>
+
+      <form id="config-form" class="config-layout" onsubmit="event.preventDefault(); saveFullConfig();">
+        <div class="config-grid">
+          <!-- Card 1: Network & Floating VIP -->
+          <section class="panel">
+            <div class="card-section-head">
+              <h3>Network &amp; Floating VIP</h3>
+              <span class="small muted">Updates Keepalived, nftables &amp; TLS SAN</span>
+            </div>
+            <div class="form-grid-2">
+              <label class="field">
+                <span>Floating VRRP VIP (IPv4)</span>
+                <input type="text" id="cfg-vip" class="mono" placeholder="10.20.99.20" required>
+              </label>
+              <label class="field">
+                <span>Local VLAN Subnet (CIDR)</span>
+                <input type="text" id="cfg-subnet" class="mono" placeholder="10.20.99.0/24">
+              </label>
+            </div>
+            <div class="form-grid-3">
+              <label class="field">
+                <span>RADIUS Auth (UDP)</span>
+                <input type="number" id="cfg-radius-auth-port" min="1" max="65535" required>
+              </label>
+              <label class="field">
+                <span>RADIUS Acct (UDP)</span>
+                <input type="number" id="cfg-radius-acct-port" min="1" max="65535" required>
+              </label>
+              <label class="field">
+                <span>TACACS+ (TCP)</span>
+                <input type="number" id="cfg-tacacs-port" min="1" max="65535" required>
+              </label>
+            </div>
+          </section>
+
+          <!-- Card 2: Protocols & Routing Behavior -->
+          <section class="panel">
+            <div class="card-section-head">
+              <h3>Protocols &amp; Routing</h3>
+              <span class="small muted">Cluster-wide switches</span>
+            </div>
+            <div class="switch-list">
+              <label class="switch-row">
+                <div>
+                  <strong>Enable RADIUS Proxy (UDP 1812 / 1813)</strong>
+                  <div class="small muted">802.1X, MAB, VPN authentication &amp; accounting with Calling-Station-Id persistence</div>
+                </div>
+                <div class="switch"><input type="checkbox" id="cfg-radius-enabled"><span class="slider"></span></div>
+              </label>
+              <label class="switch-row">
+                <div>
+                  <strong>Enable TACACS+ Proxy (TCP 49)</strong>
+                  <div class="small muted">Turn off if Cisco ISE Device Admin license is not used — stops port 49 listener &amp; probes</div>
+                </div>
+                <div class="switch"><input type="checkbox" id="cfg-tacacs-enabled"><span class="slider"></span></div>
+              </label>
+              <label class="switch-row">
+                <div>
+                  <strong>Transparent Source IP (IP_TRANSPARENT)</strong>
+                  <div class="small muted">Cisco ISE sees real Switch/WLC IPs. Requires ISE Default Gateway = Floating VIP</div>
+                </div>
+                <div class="switch"><input type="checkbox" id="cfg-transparent"><span class="slider"></span></div>
+              </label>
+              <label class="switch-row">
+                <div>
+                  <strong>Same-Subnet SNAT Fallback</strong>
+                  <div class="small muted">Auto-proxy clients inside Local VLAN Subnet using LB Local IP to prevent L2 bypass</div>
+                </div>
+                <div class="switch"><input type="checkbox" id="cfg-same-subnet"><span class="slider"></span></div>
+              </label>
+              <label class="switch-row">
+                <div>
+                  <strong>Outbound CoA SNAT to VIP (UDP 1700 / 3799)</strong>
+                  <div class="small muted">Rewrite ISE CoA source IP to Floating VIP so switches configure only one CoA server</div>
+                </div>
+                <div class="switch"><input type="checkbox" id="cfg-coa-snat"><span class="slider"></span></div>
+              </label>
+            </div>
+          </section>
+        </div>
+
+        <!-- Card 3: Cisco ISE Backend Pool -->
+        <section class="panel">
+          <div class="section-header">
+            <div>
+              <h3 class="blue-h">Cisco ISE Backend Nodes</h3>
+              <div class="small muted">All configured PSNs automatically update nftables sets and health probes on both LB nodes</div>
+            </div>
+            <button type="button" class="btn secondary tiny" onclick="addBackendRow()">+ Add ISE Node</button>
+          </div>
+          <div id="cfg-backends-list" class="backends-editor"></div>
+        </section>
+
+        <div class="config-grid">
+          <!-- Card 4: Health Probes & Persistence -->
+          <section class="panel">
+            <div class="card-section-head">
+              <h3>Health Probes &amp; Persistence</h3>
+              <span class="small muted">RFC 3579 BLAST-RADIUS compliant</span>
+            </div>
+            <div class="form-grid-2">
+              <label class="field">
+                <span>RADIUS Shared Secret <span id="secret-badge" class="small muted"></span></span>
+                <div class="input-eye-wrap">
+                  <input type="password" id="cfg-radius-secret" placeholder="Unchanged (enter to update)" autocomplete="new-password">
+                  <button type="button" class="eye-btn" onclick="toggleReveal('cfg-radius-secret', this)" title="Show/Hide">👁</button>
+                </div>
+              </label>
+              <label class="field">
+                <span>RADIUS Probe Username</span>
+                <input type="text" id="cfg-radius-user" placeholder="ise-lb-healthcheck">
+              </label>
+            </div>
+            <div class="form-grid-4">
+              <label class="field"><span>Interval</span><input type="text" id="cfg-hc-interval" class="mono" placeholder="5s"></label>
+              <label class="field"><span>Timeout</span><input type="text" id="cfg-hc-timeout" class="mono" placeholder="2s"></label>
+              <label class="field"><span>Fail Thresh</span><input type="number" id="cfg-fail-thresh" min="1" max="20"></label>
+              <label class="field"><span>Rise Thresh</span><input type="number" id="cfg-rise-thresh" min="1" max="20"></label>
+            </div>
+            <div class="form-grid-2">
+              <label class="field"><span>RADIUS Sticky TTL</span><input type="text" id="cfg-radius-ttl" class="mono" placeholder="60m"></label>
+              <label class="field"><span>TACACS+ Sticky TTL</span><input type="text" id="cfg-tacacs-ttl" class="mono" placeholder="30m"></label>
+            </div>
+            <div class="switch-list" style="margin-top:8px;">
+              <label class="switch-row compact">
+                <div><strong>Enable Active Health Probes</strong></div>
+                <div class="switch"><input type="checkbox" id="cfg-hc-enabled"><span class="slider"></span></div>
+              </label>
+              <label class="switch-row compact">
+                <div><strong>Fail-Open if All ISE Probes Are Down</strong></div>
+                <div class="switch"><input type="checkbox" id="cfg-fail-open"><span class="slider"></span></div>
+              </label>
+            </div>
+          </section>
+
+          <!-- Card 5: Admin Credentials -->
+          <section class="panel">
+            <div class="card-section-head">
+              <h3>Web Admin Security</h3>
+              <span class="small muted">Synced across LB-1 &amp; LB-2</span>
+            </div>
+            <div class="form-grid-2">
+              <label class="field">
+                <span>Admin Username</span>
+                <input type="text" id="cfg-admin-user" required>
+              </label>
+              <label class="field">
+                <span>New Admin Password</span>
+                <div class="input-eye-wrap">
+                  <input type="password" id="cfg-admin-pass" placeholder="Leave blank to keep current" autocomplete="new-password">
+                  <button type="button" class="eye-btn" onclick="toggleReveal('cfg-admin-pass', this)" title="Show/Hide">👁</button>
+                </div>
+              </label>
+            </div>
+            <div class="info-callout">
+              <strong>Auto-Sync &amp; Zero-Flap Reload:</strong> Saving updates <code class="mono">/etc/iselb/config.yaml</code>, regenerates <code class="mono">nftables</code> &amp; <code class="mono">keepalived.conf</code>, pushes to the peer LB, and reloads in-process without dropping VRRP ownership.
+            </div>
+          </section>
+        </div>
+
+        <div class="sticky-save-bar">
+          <span class="small muted">Changes apply atomically to both LB-1 and LB-2</span>
+          <div class="save-actions">
+            <button type="button" class="btn secondary" onclick="loadConfigForm()">Discard Changes</button>
+            <button type="submit" class="btn primary" id="btn-save-config">Save &amp; Sync Cluster</button>
+          </div>
+        </div>
+      </form>
+    </div>
+
+    <!-- ==================== TAB 4: LOGS & CISCO CLI ==================== -->
+    <div id="tab-logs" class="tab-view hidden">
+      <div class="logs-grid">
+        <section class="panel">
+          <div class="section-header wrap">
+            <div>
+              <h2>Cluster Event Log</h2>
+              <div class="small muted">Live VRRP, Peer Sync, Health Probe &amp; Config audit trail</div>
+            </div>
+            <div class="log-toolbar">
+              <div class="filter-pills" id="log-level-filters">
+                <button class="fpill active" data-lvl="all" onclick="setLogLevelFilter('all')">All</button>
+                <button class="fpill" data-lvl="info" onclick="setLogLevelFilter('info')">INFO</button>
+                <button class="fpill" data-lvl="warn" onclick="setLogLevelFilter('warn')">WARN</button>
+                <button class="fpill" data-lvl="error" onclick="setLogLevelFilter('error')">ERROR</button>
+              </div>
+              <a class="btn secondary tiny" href="/metrics" target="_blank">Prometheus /metrics ↗</a>
+            </div>
+          </div>
+          <div class="events-list full" id="full-events-list"></div>
+        </section>
+
+        <section class="panel">
+          <div class="section-header">
+            <div>
+              <h2>Cisco IOS-XE Switch Config</h2>
+              <div class="small muted">Auto-generated for your active VIP &amp; enabled protocols</div>
+            </div>
+            <button class="btn primary tiny" onclick="copyCiscoSnippet()">Copy CLI</button>
+          </div>
+          <pre class="code-block mono" id="cisco-cli-snippet">Loading...</pre>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
